@@ -361,6 +361,15 @@ export default function Home() {
   const settingsDialogRef = useRef<HTMLElement>(null);
   const settingsTriggerRef = useRef<HTMLElement | null>(null);
 
+  const navigateTo = useCallback((tab: TabId) => {
+    setActiveTab(tab);
+    window.requestAnimationFrame(() => {
+      const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
+      document.getElementById("main-content")?.focus({ preventScroll: true });
+    });
+  }, []);
+
   const openSettings = useCallback(() => {
     settingsTriggerRef.current = document.activeElement as HTMLElement | null;
     setSettingsOpen(true);
@@ -545,7 +554,7 @@ export default function Home() {
     <div className="app-shell">
       <aside className="sidebar">
         <Logo />
-        <Navigation activeTab={activeTab} onChange={setActiveTab} />
+        <Navigation activeTab={activeTab} onChange={navigateTo} />
         <div className="sidebar-exam">
           <span className="eyebrow">合格ライン</span>
           <strong>65 / 100点</strong>
@@ -559,26 +568,31 @@ export default function Home() {
       <div className="main-column">
         <header className="mobile-header">
           <Logo />
-          <button
-            className="icon-button"
-            type="button"
-            onClick={openSettings}
-            aria-label="学習設定を開く"
-          >
-            ⚙
-          </button>
+          <div className="mobile-header-actions">
+            <span className="mobile-streak" aria-label={"連続学習 " + progress.streak + "日"}>
+              <span aria-hidden="true">◇</span>{progress.streak}日
+            </span>
+            <button
+              className="icon-button"
+              type="button"
+              onClick={openSettings}
+              aria-label="学習設定を開く"
+            >
+              ⚙
+            </button>
+          </div>
         </header>
         {progress.activeMock && activeTab !== "mock" && (
           <div className="active-mock-banner" role="status">
             <span><i aria-hidden="true" /> 模擬試験は進行中です。別画面でも制限時間は進みます。</span>
-            <button type="button" onClick={() => setActiveTab("mock")}>模試を再開 →</button>
+            <button type="button" onClick={() => navigateTo("mock")}>模試を再開 →</button>
           </div>
         )}
-        <main id="main-content" className="main-content">
+        <main id="main-content" className="main-content" tabIndex={-1}>
           {activeTab === "home" && (
             <Dashboard
               progress={progress}
-              onNavigate={setActiveTab}
+              onNavigate={navigateTo}
               onOpenSettings={openSettings}
             />
           )}
@@ -609,14 +623,14 @@ export default function Home() {
             <MockView
               progress={progress}
               onRecord={recordAnswers}
-              onNavigate={setActiveTab}
+              onNavigate={navigateTo}
               onSaveActiveMock={saveActiveMock}
             />
           )}
         </main>
       </div>
 
-      <Navigation activeTab={activeTab} onChange={setActiveTab} mobile />
+      <Navigation activeTab={activeTab} onChange={navigateTo} mobile />
 
       {settingsOpen && (
         <div className="modal-backdrop" role="presentation" onMouseDown={closeSettings}>
@@ -767,7 +781,7 @@ function Dashboard({
           </h1>
           <p>
             7領域を「理解する → 解く → 苦手だけ戻る」の順で反復。
-            今日の10問から、合格できる状態をつくろう。
+            今日の{progress.settings.dailyGoal}問から、合格できる状態をつくろう。
           </p>
           <div className="hero-actions">
             <button className="button primary warm" type="button" onClick={() => onNavigate("practice")}>
@@ -862,7 +876,7 @@ function Dashboard({
             <span style={{ width: dailyPercent + "%" }} />
           </div>
           <div className="mission-row">
-            <div className="mission-badge">10</div>
+            <div className="mission-badge">{progress.settings.dailyGoal}</div>
             <div>
               <strong>ランダム演習で知識を定着</strong>
               <p>全7領域からバランスよく出題します。</p>
@@ -1038,15 +1052,19 @@ function LearnView({
         title="要点を理解する"
         description="暗記だけでなく「何に使うか」までつなげて、選択肢を見抜ける知識にします。"
       />
-      <div className="category-tab-list" role="tablist" aria-label="学習領域">
+      <nav className="mobile-section-nav" aria-label="学習ページ内メニュー">
+        <a href="#lesson-content"><span aria-hidden="true">▤</span>教材</a>
+        <a href="#study-plan"><span aria-hidden="true">◎</span>学習プラン</a>
+        <a href="#quick-reference"><span aria-hidden="true">⌕</span>用語辞典</a>
+      </nav>
+      <div className="category-tab-list" aria-label="学習領域">
         {studyCategories.map((item) => (
           <button
             key={item.id}
             className={selectedId === item.id ? "category-tab is-active" : "category-tab"}
             style={accentStyle(item)}
             type="button"
-            role="tab"
-            aria-selected={selectedId === item.id}
+            aria-pressed={selectedId === item.id}
             onClick={() => setSelectedId(item.id)}
           >
             <span>{CATEGORY_ICONS[item.id]}</span>
@@ -1075,7 +1093,7 @@ function LearnView({
         </div>
       </section>
 
-      <div className="lesson-layout">
+      <div className="lesson-layout" id="lesson-content">
         <section className="lesson-topics">
           <div className="section-heading compact">
             <div>
@@ -1129,42 +1147,7 @@ function LearnView({
         </aside>
       </div>
 
-      <section className="content-card reference-section">
-        <div className="section-heading">
-          <div>
-            <span className="eyebrow">QUICK REFERENCE</span>
-            <h2>頻出用語クイック辞典</h2>
-          </div>
-          <label className="search-field">
-            <span aria-hidden="true">⌕</span>
-            <span className="sr-only">用語を検索</span>
-            <input
-              type="search"
-              placeholder="用語・キーワードで検索"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-            />
-          </label>
-        </div>
-        <div className="reference-grid">
-          {filteredReferences.map((item) => {
-            const itemCategory = studyCategories.find((entry) => entry.id === item.categoryId);
-            return (
-              <article className="reference-card" key={item.id}>
-                <div>
-                  <strong>{item.term}</strong>
-                  <span>{itemCategory?.shortTitle}</span>
-                </div>
-                <p>{item.meaning}</p>
-                <small>{item.examCue}</small>
-              </article>
-            );
-          })}
-        </div>
-        {!filteredReferences.length && <p className="empty-inline">該当する用語がありません。</p>}
-      </section>
-
-      <section className="content-card study-plan-section">
+      <section className="content-card study-plan-section" id="study-plan">
         <div className="section-heading">
           <div>
             <span className="eyebrow">STUDY ROADMAP</span>
@@ -1205,6 +1188,42 @@ function LearnView({
           ))}
         </ol>
       </section>
+
+      <section className="content-card reference-section" id="quick-reference">
+        <div className="section-heading">
+          <div>
+            <span className="eyebrow">QUICK REFERENCE</span>
+            <h2>頻出用語クイック辞典</h2>
+          </div>
+          <label className="search-field">
+            <span aria-hidden="true">⌕</span>
+            <span className="sr-only">用語を検索</span>
+            <input
+              type="search"
+              placeholder="用語・キーワードで検索"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </label>
+        </div>
+        <p className="reference-count" aria-live="polite">{filteredReferences.length}件の用語</p>
+        <div className="reference-grid">
+          {filteredReferences.map((item) => {
+            const itemCategory = studyCategories.find((entry) => entry.id === item.categoryId);
+            return (
+              <article className="reference-card" key={item.id}>
+                <div>
+                  <strong>{item.term}</strong>
+                  <span>{itemCategory?.shortTitle}</span>
+                </div>
+                <p>{item.meaning}</p>
+                <small>{item.examCue}</small>
+              </article>
+            );
+          })}
+        </div>
+        {!filteredReferences.length && <p className="empty-inline">該当する用語がありません。</p>}
+      </section>
       <SiteFooter />
     </div>
   );
@@ -1221,7 +1240,7 @@ function PracticeView({
 }) {
   const [categoryId, setCategoryId] = useState<"all" | QuestionCategory>("all");
   const [difficulty, setDifficulty] = useState<"all" | "1" | "2" | "3">("all");
-  const [count, setCount] = useState(10);
+  const [count, setCount] = useState(progress.settings.dailyGoal);
   const [session, setSession] = useState<Question[] | null>(null);
   const [sessionKey, setSessionKey] = useState(0);
 
@@ -1670,7 +1689,10 @@ function MockView({
       : examInfo.durationMinutes * 60,
   );
   const [result, setResult] = useState<MockResult | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const finishingRef = useRef(false);
+  const mockQuestionRef = useRef<HTMLElement>(null);
+  const mockHeadingRef = useRef<HTMLHeadingElement>(null);
   const activeMock = progress.activeMock;
   const mockQuestions = useMemo(
     () =>
@@ -1715,6 +1737,7 @@ function MockView({
       completedAt: new Date().toISOString(),
     };
     setResult(storedResult);
+    setPaletteOpen(false);
     onRecord(
       outcomes.filter((outcome) => outcome.selectedIndex !== null),
       mockResult,
@@ -1754,6 +1777,7 @@ function MockView({
     });
     setRemaining(examInfo.durationMinutes * 60);
     setResult(null);
+    setPaletteOpen(false);
     setStage("intro");
   };
 
@@ -1762,6 +1786,15 @@ function MockView({
     onSaveActiveMock({
       ...activeMock,
       current: Math.max(0, Math.min(activeMock.questionIds.length - 1, nextIndex)),
+    });
+    setPaletteOpen(false);
+    window.requestAnimationFrame(() => {
+      const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      mockQuestionRef.current?.scrollIntoView({
+        behavior: reducedMotion ? "auto" : "smooth",
+        block: "start",
+      });
+      mockHeadingRef.current?.focus({ preventScroll: true });
     });
   };
 
@@ -1884,12 +1917,12 @@ function MockView({
         </button>
       </header>
       <div className="mock-layout">
-        <article className="question-card mock-question">
+        <article className="question-card mock-question" ref={mockQuestionRef}>
           <div className="question-meta">
             <span className="category-chip">{studyCategories.find((item) => item.id === question.category)?.shortTitle}</span>
             <span>Q {current + 1} / {mockQuestions.length}</span>
           </div>
-          <h1>{question.question}</h1>
+          <h1 ref={mockHeadingRef} tabIndex={-1}>{question.question}</h1>
           <div className="option-list" aria-label="選択肢">
             {question.options.map((option, optionIndex) => (
               <button
@@ -1913,25 +1946,37 @@ function MockView({
             </button>
           </div>
         </article>
-        <aside className="question-palette">
-          <div><span className="eyebrow">QUESTION MAP</span><strong>問題一覧</strong></div>
-          <div className="palette-grid">
-            {mockQuestions.map((item, itemIndex) => (
-              <button
-                key={item.id}
-                className={[
-                  itemIndex === current ? "is-current" : "",
-                  answers[item.id] !== undefined ? "is-answered" : "",
-                ].filter(Boolean).join(" ")}
-                type="button"
-                onClick={() => goToQuestion(itemIndex)}
-                aria-label={"問題" + (itemIndex + 1) + (answers[item.id] !== undefined ? " 回答済み" : " 未回答")}
-              >
-                {itemIndex + 1}
-              </button>
-            ))}
+        <aside className={paletteOpen ? "question-palette is-open" : "question-palette"} aria-label="模試の問題一覧">
+          <button
+            className="palette-toggle"
+            type="button"
+            aria-expanded={paletteOpen}
+            aria-controls="mock-question-map"
+            onClick={() => setPaletteOpen((value) => !value)}
+          >
+            <span><small>QUESTION MAP</small><strong>問題一覧</strong></span>
+            <span className="palette-toggle-meta">{answeredCount}/{mockQuestions.length}<i aria-hidden="true">⌄</i></span>
+          </button>
+          <div className="palette-heading"><span className="eyebrow">QUESTION MAP</span><strong>問題一覧</strong></div>
+          <div className="palette-body" id="mock-question-map">
+            <div className="palette-grid">
+              {mockQuestions.map((item, itemIndex) => (
+                <button
+                  key={item.id}
+                  className={[
+                    itemIndex === current ? "is-current" : "",
+                    answers[item.id] !== undefined ? "is-answered" : "",
+                  ].filter(Boolean).join(" ")}
+                  type="button"
+                  onClick={() => goToQuestion(itemIndex)}
+                  aria-label={"問題" + (itemIndex + 1) + (answers[item.id] !== undefined ? " 回答済み" : " 未回答")}
+                >
+                  {itemIndex + 1}
+                </button>
+              ))}
+            </div>
+            <div className="palette-legend"><span><i className="answered" />回答済み</span><span><i />未回答</span></div>
           </div>
-          <div className="palette-legend"><span><i className="answered" />回答済み</span><span><i />未回答</span></div>
         </aside>
       </div>
     </div>

@@ -129,6 +129,14 @@ test("模試は公開PBT配分の50問を作り、回答と締切を再読み込
   click(dom, findButton(document, "模擬試験を開始する"));
   await waitFor(() => document.querySelector(".mock-running"), "模試が開始すること");
 
+  const paletteToggle = findButton(document, "問題一覧");
+  assert.equal(paletteToggle.getAttribute("aria-expanded"), "false");
+  click(dom, paletteToggle);
+  await waitFor(
+    () => paletteToggle.getAttribute("aria-expanded") === "true",
+    "スマホ用の問題一覧を展開できること",
+  );
+
   const activeProgress = await waitFor(() => {
     const value = dom.window.localStorage.getItem(storageKey);
     if (!value) return null;
