@@ -1,4 +1,4 @@
-export const QUESTION_CATEGORIES = [
+export const GRADE2_QUESTION_CATEGORIES = [
   "strategy",
   "management",
   "data",
@@ -8,7 +8,22 @@ export const QUESTION_CATEGORIES = [
   "application",
 ] as const;
 
-export type QuestionCategory = (typeof QUESTION_CATEGORIES)[number];
+export const GRADE3_QUESTION_CATEGORIES = [
+  "expression",
+  "pcBasics",
+  "internetBasics",
+  "internetUse",
+  "deviceOperation",
+  "society",
+  "morals",
+] as const;
+
+/** @deprecated 2級の既存利用向け。新規コードでは級別定数を使用する。 */
+export const QUESTION_CATEGORIES = GRADE2_QUESTION_CATEGORIES;
+
+export type QuestionCategory =
+  | (typeof GRADE2_QUESTION_CATEGORIES)[number]
+  | (typeof GRADE3_QUESTION_CATEGORIES)[number];
 export type Difficulty = 1 | 2 | 3;
 export type CorrectIndex = 0 | 1 | 2 | 3;
 

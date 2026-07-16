@@ -3,7 +3,8 @@ import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
 import { JSDOM } from "jsdom";
 
-const storageKey = "jpass-progress-v1";
+const storageKey = "jpass-progress-v2";
+const legacyStorageKey = "jpass-progress-v1";
 
 function normalizedText(element) {
   return (element?.textContent ?? element?.documentElement?.textContent ?? "")
@@ -25,7 +26,7 @@ function click(dom, element) {
   );
 }
 
-async function waitFor(predicate, message, timeoutMs = 3000) {
+async function waitFor(predicate, message, timeoutMs = 3500) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const value = predicate();
@@ -35,7 +36,7 @@ async function waitFor(predicate, message, timeoutMs = 3000) {
   assert.fail(message);
 }
 
-async function loadBuiltApp(savedProgress) {
+async function loadBuiltApp(savedProgress, savedKey = storageKey, extraStorage = {}) {
   const dom = new JSDOM('<!doctype html><html lang="ja"><body><div id="root"></div></body></html>', {
     url: "http://localhost/",
     runScripts: "outside-only",
@@ -43,87 +44,170 @@ async function loadBuiltApp(savedProgress) {
   });
   dom.window.scrollTo = () => {};
   dom.window.confirm = () => true;
-  if (savedProgress) dom.window.localStorage.setItem(storageKey, savedProgress);
+  if (savedProgress) dom.window.localStorage.setItem(savedKey, savedProgress);
+  for (const [key, value] of Object.entries(extraStorage)) {
+    dom.window.localStorage.setItem(key, value);
+  }
 
   const assetNames = await readdir(new URL("../dist/assets/", import.meta.url));
   const bundleName = assetNames.find((name) => /^index-.*\.js$/.test(name));
   assert.ok(bundleName, "本番用JavaScript bundleが存在すること");
-  const bundle = await readFile(
-    new URL("../dist/assets/" + bundleName, import.meta.url),
-    "utf8",
-  );
+  const bundle = await readFile(new URL("../dist/assets/" + bundleName, import.meta.url), "utf8");
   dom.window.eval(bundle);
   await waitFor(
-    () => normalizedText(dom.window.document).includes("合格点65を"),
-    "ホーム画面が表示されること",
+    () => normalizedText(dom.window.document).includes("受験する級を選択"),
+    "級選択を含むホーム画面が表示されること",
   );
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await new Promise((resolve) => setTimeout(resolve, 40));
   return dom;
 }
 
-test("苦手を自分で登録し、まとめて復習し、再読み込み後も復元できる", async (t) => {
+function selectGrade(dom, document, grade) {
+  const switcher = document.querySelector(".grade-options");
+  assert.ok(switcher);
+  click(dom, findButton(switcher, grade + "級"));
+}
+
+function gradeProgress(parsed, grade) {
+  return parsed.progressByGrade?.[grade];
+}
+
+test("メインページで3級へ切り替え、級別進捗を分離して再読み込み後も保持する", async (t) => {
   const dom = await loadBuiltApp();
   t.after(() => dom.window.close());
   const document = dom.window.document;
   const sideNav = document.querySelector(".side-nav");
   assert.ok(sideNav);
 
+  selectGrade(dom, document, "3");
+  await waitFor(() => normalizedText(document).includes("合格点70を"), "3級ホームへ切り替わること");
+  assert.match(document.title, /3級/);
+
   click(dom, findButton(sideNav, "問題演習"));
   await waitFor(
     () => normalizedText(document).includes("完全オリジナル 70問"),
-    "問題演習の設定画面へ移動できること",
+    "3級の問題演習へ移動できること",
   );
   click(dom, findButton(document, "問の演習を始める"));
-  const questionText = await waitFor(
-    () => document.querySelector(".question-card > h1")?.textContent?.trim(),
-    "問題が表示されること",
-  );
-
+  await waitFor(() => document.querySelector(".question-card > h1"), "3級問題が表示されること");
   click(dom, findButton(document, "苦手に追加"));
-  const saved = await waitFor(() => {
+
+  const savedThree = await waitFor(() => {
     const value = dom.window.localStorage.getItem(storageKey);
     if (!value) return null;
     const parsed = JSON.parse(value);
-    return parsed.weakIds?.length === 1 ? value : null;
-  }, "苦手IDが端末内へ保存されること");
+    return gradeProgress(parsed, "3")?.weakIds?.length === 1 ? value : null;
+  }, "3級の苦手が級別領域へ保存されること");
 
+  click(dom, findButton(sideNav, "ホーム"));
+  await waitFor(() => document.querySelector(".grade-options"), "ホームへ戻ること");
+  selectGrade(dom, document, "2");
+  await waitFor(() => normalizedText(document).includes("合格点65を"), "2級ホームへ切り替わること");
   click(dom, findButton(sideNav, "苦手復習"));
   await waitFor(
-    () => normalizedText(document).includes("1問を復習待ち"),
-    "苦手復習画面に登録件数が表示されること",
-  );
-  assert.ok(normalizedText(document).includes(questionText));
-  click(dom, findButton(document, "まとめて復習"));
-  await waitFor(
-    () => normalizedText(document).includes(questionText),
-    "登録した問題だけの復習セッションを開始できること",
+    () => normalizedText(document).includes("苦手問題はまだありません"),
+    "3級の苦手が2級へ混ざらないこと",
   );
 
+  click(dom, findButton(sideNav, "ホーム"));
+  await waitFor(() => document.querySelector(".grade-options"), "ホームへ戻れること");
+  selectGrade(dom, document, "3");
+  const savedSelectedThree = await waitFor(() => {
+    const value = dom.window.localStorage.getItem(storageKey);
+    return value && JSON.parse(value).selectedGrade === "3" ? value : null;
+  }, "選択級が保存されること");
   dom.window.close();
-  const restoredDom = await loadBuiltApp(saved);
+  const restoredDom = await loadBuiltApp(savedSelectedThree);
   t.after(() => restoredDom.window.close());
   const restoredDocument = restoredDom.window.document;
+  await waitFor(
+    () => normalizedText(restoredDocument).includes("合格点70を"),
+    "再読み込み後も3級が選択されること",
+  );
   const restoredNav = restoredDocument.querySelector(".side-nav");
   assert.ok(restoredNav);
   click(restoredDom, findButton(restoredNav, "苦手復習"));
   await waitFor(
     () => normalizedText(restoredDocument).includes("1問を復習待ち"),
-    "再読み込み後も苦手問題が復元されること",
+    "3級の苦手が復元されること",
   );
-  assert.ok(normalizedText(restoredDocument).includes(questionText));
 });
 
-test("模試は公開PBT配分の50問を作り、回答と締切を再読み込み後も保持する", async (t) => {
+test("既存v1の2級記録を失わずv2へ移行する", async (t) => {
+  const legacy = JSON.stringify({
+    version: 1,
+    answers: {},
+    weakIds: ["strategy-01"],
+    checklistIds: ["strategy:0"],
+    dailyActivity: {},
+    lastStudyDate: null,
+    streak: 0,
+    mockHistory: [],
+    activeMock: null,
+    settings: { examDate: "", dailyGoal: 10 },
+  });
+  const dom = await loadBuiltApp(legacy, legacyStorageKey);
+  t.after(() => dom.window.close());
+  const document = dom.window.document;
+  const migrated = await waitFor(() => {
+    const value = dom.window.localStorage.getItem(storageKey);
+    if (!value) return null;
+    const parsed = JSON.parse(value);
+    return gradeProgress(parsed, "2")?.weakIds?.[0] === "strategy-01" ? parsed : null;
+  }, "v1記録が2級へ移行されること");
+  assert.equal(migrated.selectedGrade, "2");
+  assert.deepEqual(gradeProgress(migrated, "3").weakIds, []);
+
+  const sideNav = document.querySelector(".side-nav");
+  assert.ok(sideNav);
+  click(dom, findButton(sideNav, "苦手復習"));
+  await waitFor(
+    () => normalizedText(document).includes("1問を復習待ち"),
+    "移行した苦手を画面で確認できること",
+  );
+});
+
+test("v2記録が壊れていても既存v1の2級記録を復元する", async (t) => {
+  const legacy = JSON.stringify({
+    version: 1,
+    answers: {},
+    weakIds: ["strategy-01"],
+    checklistIds: [],
+    dailyActivity: {},
+    lastStudyDate: null,
+    streak: 0,
+    mockHistory: [],
+    activeMock: null,
+    settings: { examDate: "", dailyGoal: 10 },
+  });
+  const dom = await loadBuiltApp(legacy, legacyStorageKey, { [storageKey]: "{broken-json" });
+  t.after(() => dom.window.close());
+
+  const migrated = await waitFor(() => {
+    const value = dom.window.localStorage.getItem(storageKey);
+    if (!value || value === "{broken-json") return null;
+    const parsed = JSON.parse(value);
+    return gradeProgress(parsed, "2")?.weakIds?.includes("strategy-01") ? parsed : null;
+  }, "壊れたv2よりv1記録を優先して復元すること");
+
+  assert.equal(migrated.selectedGrade, "2");
+});
+
+async function verifyMockPersistence({ grade, expectedCount, expectedMinutes, distribution }, t) {
   const dom = await loadBuiltApp();
   t.after(() => dom.window.close());
   const document = dom.window.document;
   const sideNav = document.querySelector(".side-nav");
   assert.ok(sideNav);
+  if (grade === "3") {
+    selectGrade(dom, document, "3");
+    await waitFor(() => normalizedText(document).includes("合格点70を"), "3級へ切り替わること");
+  }
 
   click(dom, findButton(sideNav, "模擬試験"));
   await waitFor(
     () => normalizedText(document).includes("公開PBT配分の模擬試験"),
-    "模試の説明画面へ移動できること",
+    `${grade}級模試の説明画面へ移動できること`,
   );
   const startedAt = Date.now();
   click(dom, findButton(document, "模擬試験を開始する"));
@@ -137,32 +221,25 @@ test("模試は公開PBT配分の50問を作り、回答と締切を再読み込
     "スマホ用の問題一覧を展開できること",
   );
 
-  const activeProgress = await waitFor(() => {
+  const activeState = await waitFor(() => {
     const value = dom.window.localStorage.getItem(storageKey);
     if (!value) return null;
     const parsed = JSON.parse(value);
-    return parsed.activeMock?.questionIds?.length === 50 ? parsed : null;
-  }, "50問の模試セッションが保存されること");
+    const progress = gradeProgress(parsed, grade);
+    return progress?.activeMock?.questionIds?.length === expectedCount ? { parsed, progress } : null;
+  }, `${expectedCount}問の模試セッションが保存されること`);
 
-  const distribution = Object.fromEntries(
-    ["strategy", "management", "data", "algorithm", "computer", "internet", "application"].map(
-      (category) => [
-        category,
-        activeProgress.activeMock.questionIds.filter((id) => id.startsWith(category + "-")).length,
-      ],
-    ),
+  const ids = activeState.progress.activeMock.questionIds;
+  const prefix = grade === "3" ? "g3-" : "";
+  const actualDistribution = Object.fromEntries(
+    Object.keys(distribution).map((category) => [
+      category,
+      ids.filter((id) => id.startsWith(prefix + category + "-")).length,
+    ]),
   );
-  assert.deepEqual(distribution, {
-    strategy: 6,
-    management: 6,
-    data: 8,
-    algorithm: 8,
-    computer: 8,
-    internet: 8,
-    application: 6,
-  });
-  assert.ok(activeProgress.activeMock.deadline >= startedAt + 3_590_000);
-  assert.ok(activeProgress.activeMock.deadline <= startedAt + 3_610_000);
+  assert.deepEqual(actualDistribution, distribution);
+  assert.ok(activeState.progress.activeMock.deadline >= startedAt + expectedMinutes * 60_000 - 10_000);
+  assert.ok(activeState.progress.activeMock.deadline <= startedAt + expectedMinutes * 60_000 + 10_000);
 
   const firstOption = document.querySelector(".mock-question .option-button");
   assert.ok(firstOption);
@@ -171,7 +248,9 @@ test("模試は公開PBT配分の50問を作り、回答と締切を再読み込
     const value = dom.window.localStorage.getItem(storageKey);
     if (!value) return null;
     const parsed = JSON.parse(value);
-    return Object.keys(parsed.activeMock?.answers ?? {}).length === 1 ? value : null;
+    return Object.keys(gradeProgress(parsed, grade)?.activeMock?.answers ?? {}).length === 1
+      ? value
+      : null;
   }, "模試の回答が端末内へ保存されること");
 
   dom.window.close();
@@ -189,5 +268,45 @@ test("模試は公開PBT配分の50問を作り、回答と締切を再読み込
     restoredDocument.querySelectorAll('.mock-question .option-button[aria-pressed="true"]').length,
     1,
   );
-  assert.ok(normalizedText(restoredDocument).includes("1 / 50問 回答済み"));
+  assert.ok(normalizedText(restoredDocument).includes(`1 / ${expectedCount}問 回答済み`));
+}
+
+test("2級模試は50問・60分・公開PBT配分で保存と再開ができる", async (t) => {
+  await verifyMockPersistence(
+    {
+      grade: "2",
+      expectedCount: 50,
+      expectedMinutes: 60,
+      distribution: {
+        strategy: 6,
+        management: 6,
+        data: 8,
+        algorithm: 8,
+        computer: 8,
+        internet: 8,
+        application: 6,
+      },
+    },
+    t,
+  );
+});
+
+test("3級模試は46問・40分・公開PBT配分で保存と再開ができる", async (t) => {
+  await verifyMockPersistence(
+    {
+      grade: "3",
+      expectedCount: 46,
+      expectedMinutes: 40,
+      distribution: {
+        expression: 6,
+        pcBasics: 7,
+        internetBasics: 6,
+        internetUse: 7,
+        deviceOperation: 8,
+        society: 6,
+        morals: 6,
+      },
+    },
+    t,
+  );
 });

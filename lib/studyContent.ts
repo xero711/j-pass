@@ -1,11 +1,6 @@
-export type StudyCategoryId =
-  | "strategy"
-  | "management"
-  | "data"
-  | "algorithm"
-  | "computer"
-  | "internet"
-  | "application";
+import type { QuestionCategory } from "./questions.ts";
+
+export type StudyCategoryId = QuestionCategory;
 
 export interface StudyTopic {
   name: string;
@@ -20,8 +15,8 @@ export interface StudyCategory {
   shortTitle: string;
   color: string;
   accent: string;
-  /** 最新公開PBT（令和8年度前期）の配点比率。 */
-  weight: 12 | 16;
+  /** 最新公開PBT（令和8年度前期）の領域別配点。 */
+  weight: number;
   summary: string;
   topics: StudyTopic[];
   checklist: string[];
@@ -502,10 +497,17 @@ export interface ExamInfo {
   durationMinutes: number;
   totalPoints: number;
   passingPoints: number;
+  targetPoints: number;
   questionCount: number;
   questionCountScope: string;
-  pointsPerQuestion: number;
+  pointsPerQuestion: number | null;
   recommendedPaceSeconds: number;
+  mockDistributionLabel: string;
+  mockBlueprint: Array<{
+    categoryId: StudyCategoryId;
+    questionCount: number;
+    maxPoints: number;
+  }>;
   format: string;
   calculator: string;
   verifiedOn: string;
@@ -520,10 +522,21 @@ export const examInfo: ExamInfo = {
   durationMinutes: 60,
   totalPoints: 100,
   passingPoints: 65,
+  targetPoints: 75,
   questionCount: 50,
   questionCountScope: "令和8年度（2026年度）前期の公開PBT",
   pointsPerQuestion: 2,
   recommendedPaceSeconds: 72,
+  mockDistributionLabel: "6・6・8・8・8・8・6問",
+  mockBlueprint: [
+    { categoryId: "strategy", questionCount: 6, maxPoints: 12 },
+    { categoryId: "management", questionCount: 6, maxPoints: 12 },
+    { categoryId: "data", questionCount: 8, maxPoints: 16 },
+    { categoryId: "algorithm", questionCount: 8, maxPoints: 16 },
+    { categoryId: "computer", questionCount: 8, maxPoints: 16 },
+    { categoryId: "internet", questionCount: 8, maxPoints: 16 },
+    { categoryId: "application", questionCount: 6, maxPoints: 12 },
+  ],
   format: "多肢選択式（PBTはマークシート方式）",
   calculator: "条件を満たす一般的な電卓は使用可",
   verifiedOn: "2026-07-15",

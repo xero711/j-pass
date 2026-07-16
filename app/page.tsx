@@ -1,23 +1,33 @@
 "use client";
 
 import {
+  createContext,
   type CSSProperties,
   useCallback,
   useEffect,
+  useContext,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { questions, type Question, type QuestionCategory } from "@/lib/questions";
 import {
-  examInfo,
-  quickReferences,
-  studyCategories,
-  studyPlans,
-  type StudyCategory,
-} from "@/lib/studyContent";
+  EXAM_GRADES,
+  calculateMockScore,
+  examCatalog,
+  isExamGrade,
+  type ExamDataset,
+  type ExamGrade,
+} from "@/lib/examCatalog";
+import type { Question, QuestionCategory } from "@/lib/questions";
+import type { StudyCategory, StudyPlan } from "@/lib/studyContent";
 
 type TabId = "home" | "learn" | "practice" | "weak" | "mock";
+
+const ExamDataContext = createContext<ExamDataset>(examCatalog["2"]);
+
+function useExamData() {
+  return useContext(ExamDataContext);
+}
 
 type AnswerRecord = {
   attempts: number;
@@ -58,13 +68,20 @@ type ProgressState = {
   };
 };
 
+type AppProgressState = {
+  version: 2;
+  selectedGrade: ExamGrade;
+  progressByGrade: Record<ExamGrade, ProgressState>;
+};
+
 type AnswerOutcome = {
   questionId: string;
   correct: boolean;
   selectedIndex: number | null;
 };
 
-const STORAGE_KEY = "jpass-progress-v1";
+const STORAGE_KEY = "jpass-progress-v2";
+const LEGACY_STORAGE_KEY = "jpass-progress-v1";
 const EMPTY_MOCK_ANSWERS: Record<string, number> = {};
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: string }> = [
   { id: "home", label: "ホーム", icon: "⌂" },
@@ -74,37 +91,65 @@ const NAV_ITEMS: Array<{ id: TabId; label: string; icon: string }> = [
   { id: "mock", label: "模擬試験", icon: "◇" },
 ];
 
-const EMPTY_PROGRESS: ProgressState = {
-  version: 1,
-  answers: {},
-  weakIds: [],
-  checklistIds: [],
-  dailyActivity: {},
-  lastStudyDate: null,
-  streak: 0,
-  mockHistory: [],
-  activeMock: null,
-  settings: {
-    examDate: "",
-    dailyGoal: 10,
-  },
-};
+function createEmptyProgress(): ProgressState {
+  return {
+    version: 1,
+    answers: {},
+    weakIds: [],
+    checklistIds: [],
+    dailyActivity: {},
+    lastStudyDate: null,
+    streak: 0,
+    mockHistory: [],
+    activeMock: null,
+    settings: {
+      examDate: "",
+      dailyGoal: 10,
+    },
+  };
+}
 
-const VALID_QUESTION_IDS = new Set(questions.map((question) => question.id));
+function createEmptyAppState(): AppProgressState {
+  return {
+    version: 2,
+    selectedGrade: "2",
+    progressByGrade: {
+      "2": createEmptyProgress(),
+      "3": createEmptyProgress(),
+    },
+  };
+}
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function normalizeProgress(value: unknown): ProgressState {
+function parseStoredJson(value: string | null) {
+  if (!value) return null;
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeProgress(value: unknown, dataset: ExamDataset): ProgressState {
+  const { examInfo, questions, studyCategories } = dataset;
+  const validQuestionIds = new Set(questions.map((question) => question.id));
+  const validChecklistIds = new Set(
+    studyCategories.flatMap((category) =>
+      category.checklist.map((_, index) => category.id + ":" + index),
+    ),
+  );
+  const emptyProgress = createEmptyProgress();
   if (!isObject(value) || value.version !== 1) {
-    return { ...EMPTY_PROGRESS, settings: { ...EMPTY_PROGRESS.settings } };
+    return emptyProgress;
   }
 
   const answers: Record<string, AnswerRecord> = {};
   if (isObject(value.answers)) {
     Object.entries(value.answers).forEach(([id, rawRecord]) => {
-      if (!VALID_QUESTION_IDS.has(id) || !isObject(rawRecord)) return;
+      if (!validQuestionIds.has(id) || !isObject(rawRecord)) return;
       const attempts = Number(rawRecord.attempts);
       const correct = Number(rawRecord.correct);
       const lastAnsweredAt = rawRecord.lastAnsweredAt;
@@ -125,11 +170,13 @@ function normalizeProgress(value: unknown): ProgressState {
 
   const weakIds = Array.isArray(value.weakIds)
     ? value.weakIds.filter(
-        (id): id is string => typeof id === "string" && VALID_QUESTION_IDS.has(id),
+        (id): id is string => typeof id === "string" && validQuestionIds.has(id),
       )
     : [];
   const checklistIds = Array.isArray(value.checklistIds)
-    ? value.checklistIds.filter((id): id is string => typeof id === "string")
+    ? value.checklistIds.filter(
+        (id): id is string => typeof id === "string" && validChecklistIds.has(id),
+      )
     : [];
 
   const dailyActivity: Record<string, number> = {};
@@ -168,16 +215,15 @@ function normalizeProgress(value: unknown): ProgressState {
   if (isObject(value.activeMock)) {
     const questionIds = Array.isArray(value.activeMock.questionIds)
       ? value.activeMock.questionIds.filter(
-          (id): id is string => typeof id === "string" && VALID_QUESTION_IDS.has(id),
+          (id): id is string => typeof id === "string" && validQuestionIds.has(id),
         )
       : [];
     const deadline = Number(value.activeMock.deadline);
-    const hasValidDistribution = studyCategories.every(
-      (category) =>
+    const hasValidDistribution = examInfo.mockBlueprint.every(
+      (blueprint) =>
         questionIds.filter(
-          (id) => questions.find((question) => question.id === id)?.category === category.id,
-        ).length ===
-        category.weight / examInfo.pointsPerQuestion,
+          (id) => questions.find((question) => question.id === id)?.category === blueprint.categoryId,
+        ).length === blueprint.questionCount,
     );
     if (
       typeof value.activeMock.id === "string" &&
@@ -219,7 +265,7 @@ function normalizeProgress(value: unknown): ProgressState {
       : "";
   const dailyGoal = [5, 10, 20, 30].includes(Number(settings.dailyGoal))
     ? Number(settings.dailyGoal)
-    : EMPTY_PROGRESS.settings.dailyGoal;
+    : emptyProgress.settings.dailyGoal;
 
   return {
     version: 1,
@@ -235,6 +281,28 @@ function normalizeProgress(value: unknown): ProgressState {
   };
 }
 
+function normalizeAppState(value: unknown, legacyValue: unknown): AppProgressState {
+  if (isObject(value) && value.version === 2 && isObject(value.progressByGrade)) {
+    return {
+      version: 2,
+      selectedGrade: isExamGrade(value.selectedGrade) ? value.selectedGrade : "2",
+      progressByGrade: {
+        "2": normalizeProgress(value.progressByGrade["2"], examCatalog["2"]),
+        "3": normalizeProgress(value.progressByGrade["3"], examCatalog["3"]),
+      },
+    };
+  }
+
+  const emptyState = createEmptyAppState();
+  return {
+    ...emptyState,
+    progressByGrade: {
+      ...emptyState.progressByGrade,
+      "2": normalizeProgress(legacyValue, examCatalog["2"]),
+    },
+  };
+}
+
 const CATEGORY_ICONS: Record<QuestionCategory, string> = {
   strategy: "戦",
   management: "管",
@@ -243,6 +311,13 @@ const CATEGORY_ICONS: Record<QuestionCategory, string> = {
   computer: "機",
   internet: "網",
   application: "活",
+  expression: "表",
+  pcBasics: "基",
+  internetBasics: "接",
+  internetUse: "利",
+  deviceOperation: "操",
+  society: "社",
+  morals: "倫",
 };
 
 function localDateKey(date = new Date()) {
@@ -269,16 +344,15 @@ function shuffle<T>(items: T[]) {
   return result;
 }
 
-function createMockQuestions() {
-  return studyCategories.flatMap((category) =>
-    shuffle(questions.filter((question) => question.category === category.id)).slice(
-      0,
-      category.weight / examInfo.pointsPerQuestion,
-    ),
+function createMockQuestions(dataset: ExamDataset) {
+  return dataset.examInfo.mockBlueprint.flatMap((blueprint) =>
+    shuffle(
+      dataset.questions.filter((question) => question.category === blueprint.categoryId),
+    ).slice(0, blueprint.questionCount),
   );
 }
 
-function recommendedPlan(daysUntil: number | null) {
+function recommendedPlan(daysUntil: number | null, studyPlans: StudyPlan[]) {
   if (daysUntil !== null && daysUntil < 0) return null;
   if (daysUntil === null || daysUntil >= 30) return studyPlans.find((plan) => plan.days === 30) ?? null;
   if (daysUntil >= 14) return studyPlans.find((plan) => plan.days === 14) ?? null;
@@ -311,14 +385,15 @@ function getDaysUntil(dateString: string) {
 }
 
 function Logo() {
+  const { examInfo } = useExamData();
   return (
-    <div className="brand" aria-label="J-PASS">
+    <div className="brand" aria-label={`J-PASS ${examInfo.level}`}>
       <span className="brand-mark" aria-hidden="true">
         J
       </span>
       <span className="brand-copy">
         <strong>J-PASS</strong>
-        <small>J検2級 合格トレーニング</small>
+        <small>J検{examInfo.level} 合格トレーニング</small>
       </span>
     </div>
   );
@@ -355,11 +430,30 @@ function Navigation({
 
 export default function Home() {
   const [activeTab, setActiveTab] = useState<TabId>("home");
-  const [progress, setProgress] = useState<ProgressState>(EMPTY_PROGRESS);
+  const [appState, setAppState] = useState<AppProgressState>(createEmptyAppState);
   const [hydrated, setHydrated] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsDialogRef = useRef<HTMLElement>(null);
   const settingsTriggerRef = useRef<HTMLElement | null>(null);
+  const selectedGrade = appState.selectedGrade;
+  const examData = examCatalog[selectedGrade];
+  const progress = appState.progressByGrade[selectedGrade];
+
+  const updateCurrentProgress = useCallback(
+    (updater: (previous: ProgressState) => ProgressState) => {
+      setAppState((previous) => {
+        const grade = previous.selectedGrade;
+        return {
+          ...previous,
+          progressByGrade: {
+            ...previous.progressByGrade,
+            [grade]: updater(previous.progressByGrade[grade]),
+          },
+        };
+      });
+    },
+    [],
+  );
 
   const navigateTo = useCallback((tab: TabId) => {
     setActiveTab(tab);
@@ -380,15 +474,28 @@ export default function Home() {
     window.setTimeout(() => settingsTriggerRef.current?.focus(), 0);
   }, []);
 
+  const selectGrade = useCallback((grade: ExamGrade) => {
+    setAppState((previous) => ({ ...previous, selectedGrade: grade }));
+    setActiveTab("home");
+    window.requestAnimationFrame(() => {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      document.getElementById("main-content")?.focus({ preventScroll: true });
+    });
+  }, []);
+
   useEffect(() => {
     const loadTimer = window.setTimeout(() => {
       try {
         const stored = window.localStorage.getItem(STORAGE_KEY);
-        if (stored) {
-          setProgress(normalizeProgress(JSON.parse(stored) as unknown));
-        }
+        const legacyStored = window.localStorage.getItem(LEGACY_STORAGE_KEY);
+        setAppState(
+          normalizeAppState(
+            parseStoredJson(stored),
+            parseStoredJson(legacyStored),
+          ),
+        );
       } catch {
-        setProgress(EMPTY_PROGRESS);
+        setAppState(createEmptyAppState());
       } finally {
         setHydrated(true);
       }
@@ -399,11 +506,15 @@ export default function Home() {
   useEffect(() => {
     if (!hydrated) return;
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(progress));
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
     } catch (error) {
       console.warn("学習記録を端末に保存できませんでした。", error);
     }
-  }, [hydrated, progress]);
+  }, [appState, hydrated]);
+
+  useEffect(() => {
+    document.title = `J-PASS｜情報検定（J検）${examData.examInfo.level} 合格トレーニング`;
+  }, [examData.examInfo.level]);
 
   useEffect(() => {
     if (!settingsOpen) return;
@@ -455,7 +566,7 @@ export default function Home() {
   const recordAnswers = useCallback(
     (outcomes: AnswerOutcome[], mockResult?: Omit<MockResult, "id" | "completedAt">) => {
       if (!outcomes.length && !mockResult) return;
-      setProgress((previous) => {
+      updateCurrentProgress((previous) => {
         const now = new Date().toISOString();
         const today = localDateKey();
         const answers = { ...previous.answers };
@@ -502,63 +613,63 @@ export default function Home() {
         };
       });
     },
-    [],
+    [updateCurrentProgress],
   );
 
   const toggleWeak = useCallback((questionId: string) => {
-    setProgress((previous) => {
+    updateCurrentProgress((previous) => {
       const weakIds = new Set(previous.weakIds);
       if (weakIds.has(questionId)) weakIds.delete(questionId);
       else weakIds.add(questionId);
       return { ...previous, weakIds: Array.from(weakIds) };
     });
-  }, []);
+  }, [updateCurrentProgress]);
 
   const toggleChecklist = useCallback((checkId: string) => {
-    setProgress((previous) => {
+    updateCurrentProgress((previous) => {
       const checklistIds = new Set(previous.checklistIds);
       if (checklistIds.has(checkId)) checklistIds.delete(checkId);
       else checklistIds.add(checkId);
       return { ...previous, checklistIds: Array.from(checklistIds) };
     });
-  }, []);
+  }, [updateCurrentProgress]);
 
   const updateSettings = useCallback((settings: ProgressState["settings"]) => {
-    setProgress((previous) => ({ ...previous, settings }));
-  }, []);
+    updateCurrentProgress((previous) => ({ ...previous, settings }));
+  }, [updateCurrentProgress]);
 
   const saveActiveMock = useCallback((activeMock: ActiveMockSession | null) => {
-    setProgress((previous) => ({ ...previous, activeMock }));
-  }, []);
+    updateCurrentProgress((previous) => ({ ...previous, activeMock }));
+  }, [updateCurrentProgress]);
 
   const clearProgress = useCallback(() => {
-    if (!window.confirm("学習記録・苦手リスト・模試履歴をすべて削除しますか？")) return;
-    setProgress(EMPTY_PROGRESS);
-    window.localStorage.removeItem(STORAGE_KEY);
+    if (!window.confirm(`${examData.examInfo.level}の学習記録・苦手リスト・模試履歴を削除しますか？`)) return;
+    updateCurrentProgress(() => createEmptyProgress());
     closeSettings();
-  }, [closeSettings]);
+  }, [closeSettings, examData.examInfo.level, updateCurrentProgress]);
 
   const exportProgress = useCallback(() => {
-    const blob = new Blob([JSON.stringify(progress, null, 2)], {
+    const blob = new Blob([JSON.stringify(appState, null, 2)], {
       type: "application/json",
     });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = "jpass-progress-" + localDateKey() + ".json";
+    anchor.download = "jpass-progress-all-" + localDateKey() + ".json";
     anchor.click();
     URL.revokeObjectURL(url);
-  }, [progress]);
+  }, [appState]);
 
   return (
-    <div className="app-shell">
+    <ExamDataContext.Provider value={examData}>
+    <div className="app-shell" data-grade={selectedGrade}>
       <aside className="sidebar">
         <Logo />
         <Navigation activeTab={activeTab} onChange={navigateTo} />
         <div className="sidebar-exam">
           <span className="eyebrow">合格ライン</span>
-          <strong>65 / 100点</strong>
-          <p>60分。公開PBTの配点を目安に、75点を目指そう。</p>
+          <strong>{examData.examInfo.passingPoints} / {examData.examInfo.totalPoints}点</strong>
+          <p>{examData.examInfo.durationMinutes}分。公開PBTの配点を目安に、{examData.examInfo.targetPoints}点を目指そう。</p>
         </div>
         <button className="settings-button" type="button" onClick={openSettings}>
           <span aria-hidden="true">⚙</span> 学習設定
@@ -584,7 +695,7 @@ export default function Home() {
         </header>
         {progress.activeMock && activeTab !== "mock" && (
           <div className="active-mock-banner" role="status">
-            <span><i aria-hidden="true" /> 模擬試験は進行中です。別画面でも制限時間は進みます。</span>
+            <span><i aria-hidden="true" /> {examData.examInfo.level}の模擬試験は進行中です。別画面でも制限時間は進みます。</span>
             <button type="button" onClick={() => navigateTo("mock")}>模試を再開 →</button>
           </div>
         )}
@@ -592,21 +703,28 @@ export default function Home() {
           {activeTab === "home" && (
             <Dashboard
               progress={progress}
+              selectedGrade={selectedGrade}
+              onSelectGrade={selectGrade}
               onNavigate={navigateTo}
               onOpenSettings={openSettings}
             />
           )}
           {activeTab === "learn" && (
             <LearnView
+              key={selectedGrade}
               progress={progress}
               onToggleChecklist={toggleChecklist}
               initialPlanDays={
-                recommendedPlan(getDaysUntil(progress.settings.examDate))?.days ?? 30
+                recommendedPlan(
+                  getDaysUntil(progress.settings.examDate),
+                  examData.studyPlans,
+                )?.days ?? 30
               }
             />
           )}
           {activeTab === "practice" && (
             <PracticeView
+              key={selectedGrade}
               progress={progress}
               onRecord={recordAnswers}
               onToggleWeak={toggleWeak}
@@ -614,6 +732,7 @@ export default function Home() {
           )}
           {activeTab === "weak" && (
             <WeakView
+              key={selectedGrade}
               progress={progress}
               onRecord={recordAnswers}
               onToggleWeak={toggleWeak}
@@ -621,6 +740,7 @@ export default function Home() {
           )}
           {activeTab === "mock" && (
             <MockView
+              key={selectedGrade}
               progress={progress}
               onRecord={recordAnswers}
               onNavigate={navigateTo}
@@ -645,7 +765,7 @@ export default function Home() {
             <div className="modal-heading">
               <div>
                 <span className="eyebrow">SETTINGS</span>
-                <h2 id="settings-title">学習設定</h2>
+                <h2 id="settings-title">{examData.examInfo.level}の学習設定</h2>
               </div>
               <button
                 className="icon-button"
@@ -686,7 +806,7 @@ export default function Home() {
             <div className="privacy-note">
               <span aria-hidden="true">✓</span>
               <p>
-                学習記録はブラウザの端末内ストレージだけに保存します。外部サーバーには送信しません。
+                学習記録は級ごとに端末内ストレージへ保存します。外部サーバーには送信しません。
               </p>
             </div>
             <div className="modal-actions">
@@ -694,25 +814,31 @@ export default function Home() {
                 記録を書き出す
               </button>
               <button className="button danger-ghost" type="button" onClick={clearProgress}>
-                記録をリセット
+                {examData.examInfo.level}の記録をリセット
               </button>
             </div>
           </section>
         </div>
       )}
     </div>
+    </ExamDataContext.Provider>
   );
 }
 
 function Dashboard({
   progress,
+  selectedGrade,
+  onSelectGrade,
   onNavigate,
   onOpenSettings,
 }: {
   progress: ProgressState;
+  selectedGrade: ExamGrade;
+  onSelectGrade: (grade: ExamGrade) => void;
   onNavigate: (tab: TabId) => void;
   onOpenSettings: () => void;
 }) {
+  const { examInfo, questions, studyCategories, studyPlans } = useExamData();
   const totals = useMemo(() => {
     const records = Object.values(progress.answers);
     const attempts = records.reduce((sum, record) => sum + record.attempts, 0);
@@ -746,7 +872,7 @@ function Dashboard({
             : checklist * 0.25,
         };
       }),
-    [progress.answers, progress.checklistIds],
+    [progress.answers, progress.checklistIds, questions, studyCategories],
   );
 
   const today = localDateKey();
@@ -767,20 +893,47 @@ function Dashboard({
       : null;
   const weakest = [...categoryStats].sort((a, b) => a.mastery - b.mastery)[0];
   const latestMock = progress.mockHistory[0];
-  const plan = recommendedPlan(daysUntil);
+  const plan = recommendedPlan(daysUntil, studyPlans);
 
   return (
     <div className="view-stack">
+      <section className="grade-switcher" aria-labelledby="grade-switcher-title">
+        <div className="grade-switcher-copy">
+          <span className="eyebrow">SELECT YOUR EXAM</span>
+          <div>
+            <h2 id="grade-switcher-title">受験する級を選択</h2>
+            <p>教材・問題・苦手・模試記録は級ごとに分けて保存されます。</p>
+          </div>
+        </div>
+        <div className="grade-options" aria-label="受験級">
+          {EXAM_GRADES.map((grade) => {
+            const option = examCatalog[grade].examInfo;
+            return (
+              <button
+                key={grade}
+                className={selectedGrade === grade ? "grade-option is-active" : "grade-option"}
+                type="button"
+                aria-pressed={selectedGrade === grade}
+                onClick={() => onSelectGrade(grade)}
+              >
+                <span>{grade}<small>級</small></span>
+                <strong>{option.durationMinutes}分 / 合格{option.passingPoints}点</strong>
+                <small>{grade === "3" ? "ITリテラシーの基礎" : "情報活用力を実践へ"}</small>
+              </button>
+            );
+          })}
+        </div>
+      </section>
       <section className="hero-panel">
         <div className="hero-copy">
-          <span className="pill pill-light">情報活用試験 2級</span>
+          <span className="pill pill-light">情報活用試験 {examInfo.level}</span>
           <h1>
-            合格点65を、
+            合格点{examInfo.passingPoints}を、
             <br />
             <em>偶然ではなく実力で。</em>
           </h1>
           <p>
-            7領域を「理解する → 解く → 苦手だけ戻る」の順で反復。
+            {studyCategories.length}領域を「理解する → 解く → 苦手だけ戻る」の順で反復。
             今日の{progress.settings.dailyGoal}問から、合格できる状態をつくろう。
           </p>
           <div className="hero-actions">
@@ -807,10 +960,10 @@ function Dashboard({
           <p>
             {forecast === null
               ? "3領域以上・10問解くと目安を表示します"
-              : forecast >= 75
+              : forecast >= examInfo.targetPoints
                 ? "好調。模試で本番の得点を確かめよう"
-                : forecast >= 65
-                  ? "65点相当の目安。模試で再確認しよう"
+                : forecast >= examInfo.passingPoints
+                  ? `${examInfo.passingPoints}点相当の目安。模試で再確認しよう`
                   : "演習結果の目安。苦手から整えよう"}
           </p>
         </div>
@@ -835,7 +988,7 @@ function Dashboard({
             <span>正答率</span>
             <strong>{totals.attempts ? formatPercent(totals.accuracy) : "—"}<small> %</small></strong>
           </div>
-          <small className="metric-note">目標 75%以上</small>
+          <small className="metric-note">目標 {examInfo.targetPoints}%以上</small>
         </article>
         <article className="metric-card">
           <span className="metric-icon yellow" aria-hidden="true">
@@ -879,7 +1032,7 @@ function Dashboard({
             <div className="mission-badge">{progress.settings.dailyGoal}</div>
             <div>
               <strong>ランダム演習で知識を定着</strong>
-              <p>全7領域からバランスよく出題します。</p>
+              <p>全{studyCategories.length}領域からバランスよく出題します。</p>
             </div>
             <button className="button primary small" type="button" onClick={() => onNavigate("practice")}>
               始める
@@ -936,7 +1089,7 @@ function Dashboard({
       <section className="content-card">
         <div className="section-heading">
           <div>
-            <span className="eyebrow">7 DOMAINS</span>
+            <span className="eyebrow">{studyCategories.length} DOMAINS</span>
             <h2>領域別の仕上がり</h2>
           </div>
           <button className="text-button" type="button" onClick={() => onNavigate("learn")}>
@@ -986,12 +1139,14 @@ function Dashboard({
           <div className="mock-summary">
             <div>
               <strong>{progress.activeMock ? Object.keys(progress.activeMock.answers).length : latestMock ? latestMock.score : "—"}</strong>
-              <span>{progress.activeMock ? " / 50問 回答済み" : "/ 100点"}</span>
+              <span>{progress.activeMock ? ` / ${examInfo.questionCount}問 回答済み` : `/ ${examInfo.totalPoints}点`}</span>
             </div>
             <p>{progress.activeMock ? "模試は端末内に保存されています" : latestMock ? "前回スコア" : "まだ受験していません"}</p>
           </div>
           <button className="button secondary full" type="button" onClick={() => onNavigate("mock")}>
-            {progress.activeMock ? "模擬試験を再開" : "50問・60分に挑戦"}
+            {progress.activeMock
+              ? "模擬試験を再開"
+              : `${examInfo.questionCount}問・${examInfo.durationMinutes}分に挑戦`}
           </button>
         </section>
         <section className="content-card plan-card">
@@ -1034,7 +1189,8 @@ function LearnView({
   onToggleChecklist: (checkId: string) => void;
   initialPlanDays: 7 | 14 | 30;
 }) {
-  const [selectedId, setSelectedId] = useState<QuestionCategory>("strategy");
+  const { quickReferences, studyCategories, studyPlans } = useExamData();
+  const [selectedId, setSelectedId] = useState<QuestionCategory>(() => studyCategories[0].id);
   const [search, setSearch] = useState("");
   const [selectedPlanDays, setSelectedPlanDays] = useState<7 | 14 | 30>(initialPlanDays);
   const category = studyCategories.find((item) => item.id === selectedId) ?? studyCategories[0];
@@ -1238,6 +1394,7 @@ function PracticeView({
   onRecord: (outcomes: AnswerOutcome[]) => void;
   onToggleWeak: (questionId: string) => void;
 }) {
+  const { questions, studyCategories } = useExamData();
   const [categoryId, setCategoryId] = useState<"all" | QuestionCategory>("all");
   const [difficulty, setDifficulty] = useState<"all" | "1" | "2" | "3">("all");
   const [count, setCount] = useState(progress.settings.dailyGoal);
@@ -1279,11 +1436,11 @@ function PracticeView({
       />
       <section className="practice-intro">
         <div className="practice-copy">
-          <span className="pill">完全オリジナル 70問</span>
-          <h2>今日の一問が、<br />本番の二点になる。</h2>
+          <span className="pill">完全オリジナル {questions.length}問</span>
+          <h2>今日の一問が、<br />本番の得点につながる。</h2>
           <p>全問に「なぜそうなるか」の解説と、覚えるべき一行ポイントを用意しました。</p>
           <div className="practice-facts">
-            <span><strong>7</strong> 領域</span>
+            <span><strong>{studyCategories.length}</strong> 領域</span>
             <span><strong>4</strong> 択</span>
             <span><strong>3</strong> 難易度</span>
           </div>
@@ -1383,6 +1540,7 @@ function QuizRunner({
   onExit: () => void;
   onRestart?: () => void;
 }) {
+  const { examInfo, studyCategories } = useExamData();
   const [index, setIndex] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
   const [revealed, setRevealed] = useState(false);
@@ -1430,11 +1588,11 @@ function QuizRunner({
       <div className="view-stack result-page">
         <button className="back-button" type="button" onClick={onExit}>← 条件設定へ戻る</button>
         <section className="result-hero">
-          <span className={percent >= 75 ? "result-seal pass" : "result-seal"} aria-hidden="true">
-            {percent >= 75 ? "GOOD" : "RETRY"}
+          <span className={percent >= examInfo.targetPoints ? "result-seal pass" : "result-seal"} aria-hidden="true">
+            {percent >= examInfo.targetPoints ? "GOOD" : "RETRY"}
           </span>
           <span className="eyebrow">SESSION COMPLETE</span>
-          <h1>{percent >= 75 ? "よくできました！" : "伸びしろが見つかりました"}</h1>
+          <h1>{percent >= examInfo.targetPoints ? "よくできました！" : "伸びしろが見つかりました"}</h1>
           <div className="result-score">
             <strong>{percent}</strong><span>%</span>
           </div>
@@ -1563,6 +1721,7 @@ function WeakView({
   onRecord: (outcomes: AnswerOutcome[]) => void;
   onToggleWeak: (questionId: string) => void;
 }) {
+  const { questions, studyCategories } = useExamData();
   const [filter, setFilter] = useState<"all" | QuestionCategory>("all");
   const [session, setSession] = useState<Question[] | null>(null);
   const [sessionKey, setSessionKey] = useState(0);
@@ -1682,6 +1841,8 @@ function MockView({
   onNavigate: (tab: TabId) => void;
   onSaveActiveMock: (session: ActiveMockSession | null) => void;
 }) {
+  const dataset = useExamData();
+  const { examInfo, questions, studyCategories } = dataset;
   const [stage, setStage] = useState<"intro" | "result">("intro");
   const [remaining, setRemaining] = useState(() =>
     progress.activeMock
@@ -1701,7 +1862,7 @@ function MockView({
             .map((id) => questions.find((question) => question.id === id))
             .filter((question): question is Question => Boolean(question))
         : [],
-    [activeMock],
+    [activeMock, questions],
   );
   const answers = activeMock?.answers ?? EMPTY_MOCK_ANSWERS;
   const current = activeMock?.current ?? 0;
@@ -1727,7 +1888,7 @@ function MockView({
       };
     });
     const mockResult = {
-      score: correctCount * examInfo.pointsPerQuestion,
+      score: calculateMockScore(categoryScores, dataset),
       correctCount,
       categoryScores,
     };
@@ -1744,7 +1905,7 @@ function MockView({
     );
     onSaveActiveMock(null);
     setStage("result");
-  }, [activeMock, answers, mockQuestions, onRecord, onSaveActiveMock]);
+  }, [activeMock, answers, dataset, mockQuestions, onRecord, onSaveActiveMock]);
 
   useEffect(() => {
     if (!activeMock) return;
@@ -1764,7 +1925,7 @@ function MockView({
   }, [activeMock, finish]);
 
   const start = () => {
-    const selectedQuestions = createMockQuestions();
+    const selectedQuestions = createMockQuestions(dataset);
     const now = Date.now();
     finishingRef.current = false;
     onSaveActiveMock({
@@ -1812,12 +1973,12 @@ function MockView({
         <PageHeading
           eyebrow="MOCK EXAM"
           title="公開PBT配分の模擬試験"
-          description="令和8年度前期の公開PBTを目安に、7領域を6・6・8・8・8・8・6問で出題します。"
+          description={`${examInfo.questionCountScope}を目安に、${studyCategories.length}領域を${examInfo.mockDistributionLabel}で出題します。`}
         />
         <section className="mock-intro">
           <div className="mock-intro-copy">
             <span className="pill pill-light">PBT DISTRIBUTION MODE</span>
-            <h2>60分後、<br />合格できる自分か確かめる。</h2>
+            <h2>{examInfo.durationMinutes}分後、<br />合格できる自分か確かめる。</h2>
             <p>演習中は正解を表示しません。時間配分と「迷ったら先へ進む」判断まで練習できます。</p>
             <button className="button primary warm large" type="button" onClick={start}>
               模擬試験を開始する →
@@ -1825,17 +1986,17 @@ function MockView({
           </div>
           <div className="exam-ticket">
             <span>J-PASS / MOCK TEST</span>
-            <div><strong>50</strong><small>QUESTIONS</small></div>
-            <div><strong>60</strong><small>MINUTES</small></div>
-            <div><strong>65</strong><small>PASS LINE</small></div>
-            <p>目標スコア：75点以上</p>
+            <div><strong>{examInfo.questionCount}</strong><small>QUESTIONS</small></div>
+            <div><strong>{examInfo.durationMinutes}</strong><small>MINUTES</small></div>
+            <div><strong>{examInfo.passingPoints}</strong><small>PASS LINE</small></div>
+            <p>目標スコア：{examInfo.targetPoints}点以上</p>
           </div>
         </section>
         <section className="content-card rules-card">
           <div className="section-heading compact"><div><span className="eyebrow">BEFORE START</span><h2>受験前の確認</h2></div></div>
           <div className="rules-grid">
-            <article><span>01</span><strong>静かな60分を確保</strong><p>回答と期限は端末内に自動保存。通知を切り、机上を本番に近づけます。</p></article>
-            <article><span>02</span><strong>1問72秒が目安</strong><p>迷う問題は保留し、一周してから戻ると安定します。</p></article>
+            <article><span>01</span><strong>静かな{examInfo.durationMinutes}分を確保</strong><p>回答と期限は端末内に自動保存。通知を切り、机上を本番に近づけます。</p></article>
+            <article><span>02</span><strong>1問{examInfo.recommendedPaceSeconds}秒が目安</strong><p>迷う問題は保留し、一周してから戻ると安定します。</p></article>
             <article><span>03</span><strong>終了後すぐ復習</strong><p>誤答は自動で苦手リストへ。理由を説明できるまで戻ります。</p></article>
           </div>
           <p className="official-note">{examInfo.note}（情報確認日：{examInfo.verifiedOn}）</p>
@@ -1902,7 +2063,7 @@ function MockView({
   return (
     <div className="mock-running">
       <header className="mock-toolbar">
-        <div><span className="eyebrow">MOCK EXAM</span><strong>情報活用試験 2級</strong></div>
+        <div><span className="eyebrow">MOCK EXAM</span><strong>情報活用試験 {examInfo.level}</strong></div>
         <div className={remaining < 600 ? "timer is-warning" : "timer"}>
           <small>残り時間</small><strong>{formatTime(remaining)}</strong>
         </div>
@@ -2002,6 +2163,7 @@ function PageHeading({
 }
 
 function SiteFooter() {
+  const { examInfo } = useExamData();
   return (
     <footer className="site-footer">
       <div><Logo /><p>合格点を、実力に変える。</p></div>

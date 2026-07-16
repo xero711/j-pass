@@ -470,6 +470,124 @@ a {
   font-size: 19px;
 }
 
+.grade-switcher {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 22px;
+  padding: 18px 20px;
+  border: 1px solid #dfe1e6;
+  border-radius: 20px;
+  background:
+    linear-gradient(115deg, rgba(255, 255, 255, 0.96), rgba(249, 248, 244, 0.9));
+  box-shadow: var(--shadow-soft);
+}
+
+.grade-switcher-copy {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 18px;
+}
+
+.grade-switcher-copy .eyebrow {
+  flex: 0 0 auto;
+  color: var(--coral-dark);
+}
+
+.grade-switcher-copy h2 {
+  margin: 0 0 4px;
+  font-family: Georgia, "Yu Mincho", serif;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.grade-switcher-copy p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.grade-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(170px, 1fr));
+  gap: 8px;
+}
+
+.grade-option {
+  display: grid;
+  min-height: 70px;
+  grid-template-columns: 52px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-items: center;
+  gap: 2px 11px;
+  padding: 8px 12px 8px 8px;
+  border: 1px solid #d8dbe1;
+  border-radius: 15px;
+  color: var(--ink);
+  background: #fff;
+  text-align: left;
+  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.grade-option:hover {
+  transform: translateY(-1px);
+  border-color: #bfc5ce;
+}
+
+.grade-option > span {
+  display: flex;
+  width: 52px;
+  height: 52px;
+  grid-row: 1 / 3;
+  align-items: baseline;
+  justify-content: center;
+  padding-top: 8px;
+  border-radius: 11px;
+  color: #fff;
+  background: #a7adb8;
+  font-family: Georgia, serif;
+  font-size: 28px;
+  line-height: 1;
+}
+
+.grade-option > span small {
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.grade-option > strong {
+  align-self: end;
+  font-size: 12px;
+}
+
+.grade-option > small {
+  align-self: start;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.grade-option.is-active {
+  border-color: rgba(243, 111, 92, 0.72);
+  background: #fff6f4;
+  box-shadow: 0 8px 20px rgba(207, 79, 61, 0.12);
+}
+
+.grade-option.is-active > span {
+  background: var(--coral);
+}
+
+.app-shell[data-grade="3"] .grade-option.is-active {
+  border-color: rgba(40, 139, 130, 0.62);
+  background: #f0faf8;
+  box-shadow: 0 8px 20px rgba(25, 114, 106, 0.12);
+}
+
+.app-shell[data-grade="3"] .grade-option.is-active > span {
+  background: #288b82;
+}
+
 .hero-panel {
   position: relative;
   display: grid;
@@ -486,6 +604,17 @@ a {
     radial-gradient(circle at 92% 18%, rgba(243, 111, 92, 0.16), transparent 20%),
     linear-gradient(135deg, #162b49 0%, #0f1d34 100%);
   box-shadow: var(--shadow);
+}
+
+.app-shell[data-grade="3"] .hero-panel {
+  background:
+    radial-gradient(circle at 79% 44%, rgba(99, 189, 173, 0.23), transparent 22%),
+    radial-gradient(circle at 92% 18%, rgba(255, 193, 115, 0.16), transparent 20%),
+    linear-gradient(135deg, #153d48 0%, #102b38 100%);
+}
+
+.app-shell[data-grade="3"] .hero-copy h1 em {
+  color: #9fe0d4;
 }
 
 .hero-panel::before,
@@ -2853,6 +2982,14 @@ a {
       max(22px, env(safe-area-inset-left));
   }
 
+  .grade-switcher {
+    grid-template-columns: 1fr;
+  }
+
+  .grade-options {
+    width: 100%;
+  }
+
   .hero-panel {
     grid-template-columns: 1fr;
   }
@@ -3042,6 +3179,55 @@ a {
     border-radius: 99px;
     background: var(--coral);
     content: "";
+  }
+
+  .grade-switcher {
+    gap: 12px;
+    padding: 14px;
+    border-radius: 17px;
+  }
+
+  .grade-switcher-copy {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .grade-switcher-copy h2 {
+    font-size: 18px;
+  }
+
+  .grade-switcher-copy p {
+    font-size: 10px;
+  }
+
+  .grade-options {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .grade-option {
+    min-height: 66px;
+    grid-template-columns: 46px minmax(0, 1fr);
+    gap: 1px 8px;
+    padding: 7px;
+  }
+
+  .grade-option > span {
+    width: 46px;
+    height: 50px;
+    padding-top: 8px;
+    font-size: 25px;
+  }
+
+  .grade-option > strong {
+    font-size: 10px;
+    line-height: 1.35;
+  }
+
+  .grade-option > small {
+    font-size: 8px;
+    line-height: 1.3;
   }
 
   .hero-panel {
@@ -3794,6 +3980,17 @@ a {
 
   .palette-grid {
     grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+  }
+}
+
+@media (max-width: 360px) {
+  .grade-options {
+    grid-template-columns: 1fr;
+  }
+
+  .grade-option {
+    grid-template-columns: 50px minmax(0, 1fr);
+    padding-right: 12px;
   }
 }
 
